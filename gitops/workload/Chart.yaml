@@ -1,0 +1,6 @@
+apiVersion: v2
+name: eks-gitops-recovery
+description: Synthetic stateless workload for a GitOps recovery experiment
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

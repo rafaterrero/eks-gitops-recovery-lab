@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lab-git
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: lab-git
+  template:
+    metadata:
+      labels:
+        app: lab-git
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: git
+          image: recovery-git-http:local
+          imagePullPolicy: Never
+          command: ["python", "/git-fixture/server.py"]
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+          volumeMounts:
+            - name: refs
+              mountPath: /git/demo.git
+              readOnly: true
+      volumes:
+        - name: refs
+          hostPath:
+            path: /lab/demo.git
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lab-git
+spec:
+  selector:
+    app: lab-git
+  ports:
+    - port: 8080
+      targetPort: 8080

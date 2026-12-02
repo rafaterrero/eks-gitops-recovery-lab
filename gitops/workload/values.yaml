@@ -1,0 +1,4 @@
+# The digest is promoted through a reviewed commit. The repository is injected
+# at bootstrap and stays out of the tracked desired state.
+imageRepository: ""
+imageDigest: ""

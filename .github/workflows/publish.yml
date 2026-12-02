@@ -1,0 +1,78 @@
+name: Publish one lab image
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Synthetic readiness behavior
+        type: choice
+        default: good
+        options: [good, faulty]
+permissions: {}
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: lab-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Test and build a single-platform image
+        env:
+          VARIANT: ${{ inputs.variant }}
+          IMAGE_TAG: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.variant }}
+        shell: bash
+        run: |
+          case "$VARIANT" in good|faulty) ;; *) exit 2 ;; esac
+          python3 -m unittest discover -s tests -v
+          docker build --platform linux/amd64 --provenance=false \
+            --build-arg "RELEASE_VARIANT=$VARIANT" --build-arg "RELEASE_SOURCE=$GITHUB_SHA" \
+            --tag "recovery-demo:$IMAGE_TAG" .
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: ${{ secrets.LAB_CI_ROLE_ARN }}
+          aws-region: ${{ vars.LAB_AWS_REGION }}
+          allowed-account-ids: ${{ secrets.LAB_AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+          role-session-name: lab-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Push to the lab ECR and report only release identifiers
+        env:
+          ACCOUNT_ID: ${{ secrets.LAB_AWS_ACCOUNT_ID }}
+          REPOSITORY: ${{ vars.LAB_ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.variant }}
+        shell: bash
+        run: |
+          [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ && "$REPOSITORY" =~ ^eks-gitops-recovery-lab(-[a-z0-9]{1,10})?$ ]]
+          registry="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          printf '::add-mask::%s\n' "$registry"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/lab-docker.XXXXXX")"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
+          if ! aws ecr get-login-password 2>/dev/null | docker login --username AWS --password-stdin "$registry" >/dev/null 2>&1; then
+            echo "ECR login failed. Check the region and CI role."
+            exit 1
+          fi
+          remote="$registry/$REPOSITORY:$IMAGE_TAG"
+          docker tag "recovery-demo:$IMAGE_TAG" "$remote"
+          if ! docker push "$remote" >/dev/null 2>&1; then
+            echo "ECR push failed. Check repository permissions or an existing immutable tag."
+            exit 1
+          fi
+          digest=""
+          for attempt in 1 2 3 4 5; do
+            digest="$(aws ecr describe-images --repository-name "$REPOSITORY" \
+              --image-ids "imageTag=$IMAGE_TAG" --query 'imageDetails[0].imageDigest' \
+              --output text 2>/dev/null)" || digest=""
+            if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then break; fi
+            sleep "$attempt"
+          done
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          {
+            printf '### Synthetic release\n\n'
+            printf -- '- Build source: `%s`\n- CI image tag: `%s`\n- ECR digest: `%s`\n' \
+              "$GITHUB_SHA" "$IMAGE_TAG" "$digest"
+          } >> "$GITHUB_STEP_SUMMARY"

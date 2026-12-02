@@ -1,0 +1,29 @@
+name: Local lab checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Build and verify both image variants locally
+        shell: bash
+        run: |
+          for variant in good faulty; do
+            docker build --platform linux/amd64 --build-arg "RELEASE_VARIANT=$variant" -t "recovery-demo:$variant" .
+            docker run --rm --network none --read-only --entrypoint python "recovery-demo:$variant" -c '
+          import os, sys
+          from server import response
+          variant = sys.argv[1]
+          assert os.environ["RELEASE_VARIANT"] == variant
+          assert response("/ready", variant, "ci")[0] == (200 if variant == "good" else 503)
+          ' "$variant"
+          done
